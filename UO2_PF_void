@@ -1,0 +1,418 @@
+# This input file is provided as an example for the configuration with a pre-existing void.
+# The beta_radius is a user defined parameter and can be modified to achieve the target void volume fraction.
+
+
+#---------------------------------------------------------------#
+#      [./beta_IC] # A pre-existing crack phase                  #
+#---------------------------------------------------------------#
+
+beta_radius = 17.840                                       #(10% vf)
+
+#---------------------------------------------------------------#
+#      Model Parameters                                         #
+#---------------------------------------------------------------#
+
+E = 2e11                                                 #J/m^3
+nu = 0.345                                               #poisson ratio
+kappa_op_real = 7.5e-6                                   #J/m
+L = 1                                                    #normalized
+A =  9e5                                                 #J/m^3
+B =  6e5                                                 #J/m^3
+gamma = 0.5                                              #J/m^2
+
+#---------------------------------------------------------------#
+#      Non-dimensionalized                         #
+#---------------------------------------------------------------#
+
+
+A_non = ${fparse A*(length_scale/gamma)}                  #non dimensionalized A
+B_non = ${fparse B*(length_scale/gamma)}                  #non dimensionalized B
+E_non = ${fparse E*(length_scale/gamma)}                  #non dimensionalized elastic modulus
+kappa_op = ${fparse (kappa_op_real/(length_scale*gamma))} #non dimensionalized kappa (del operator included)
+length_scale = 1e-6                                       #meter
+
+
+[Mesh]
+  [generated]
+    type = GeneratedMeshGenerator
+    dim = 2
+    nx = 100
+    ny = 100
+    nz = 0
+    zmax = 0
+    xmin = -50
+    xmax = 50
+    ymin = -50
+    ymax = 50
+    elem_type = QUAD4
+  []
+
+
+  [pin]
+    type = ExtraNodesetGenerator
+    input = generated
+    new_boundary = pin_center
+    coord = '0 0 0'
+  []
+[]
+
+
+[GlobalParams]
+  displacements = 'disp_x disp_y' # called by several mechanics kernels
+  #volumetric_locking_correction = true
+[]
+[Variables]
+  [./eta]
+    order = FIRST                 # Default for variables and AuxVariables
+    family =  LAGRANGE
+  [../]
+  [./disp_x]
+  [../]
+  [./disp_y]
+  [../] 
+[]
+
+[AuxVariables]
+  [./beta]                        # AuxVariable representing the void phase
+  [../]
+  [./ft]
+      order = CONSTANT
+      family = MONOMIAL
+  [../]
+  [./fe]
+    order = CONSTANT
+    family = MONOMIAL
+  [../]
+  [./fc]
+    order = CONSTANT
+    family = MONOMIAL
+  [../]
+[]
+[AuxKernels]
+  [./total_free_energy_aux]
+    type = TotalFreeEnergy
+    variable = ft
+    kappa_names = kappa_op
+    interfacial_vars = eta
+    execute_on = 'INITIAL TIMESTEP_END'
+  [../]
+  [./fe]
+    type = MaterialRealAux
+    variable = fe
+    property = Fe
+  [../]
+  [./fc]
+    type = MaterialRealAux
+    variable = fc
+    property = Fc
+  [../]
+[]
+
+[ICs]
+  [./eta]                       # small variation around the unstable phase (eta=0)
+    type = RandomIC
+    variable = 'eta'
+     min = 0.006
+     max = 0.009
+     seed = 649003
+  [../]
+
+  
+[./beta_IC]                      # A pre-existing void phase
+      type = SmoothCircleIC
+      int_width = 2.0
+      x1 = 0
+      y1 = 0
+      radius = ${beta_radius}
+      outvalue = 0.0
+      variable = beta
+      invalue = 1.0
+      #profile = TANH
+[../]  
+[]
+
+[BCs]
+  # when A+B =Delta = 0.5*E*applied_strain^2 "Critical strain energy"
+  # critical_applied_strain = sqrt(2*(A+B)/E)
+  # applied strain = disp_y_top+disp_y_bottom/(ymax-ymin)
+
+#---------------------------------------------------------------#
+#      FunctionDirichletBC                                      #
+#---------------------------------------------------------------#
+
+  [./disp_y_top]
+    #type = DirichletBC
+    type = FunctionDirichletBC
+    variable = disp_y
+    boundary = top
+    #value = 0.0120
+    function = 't'  
+    #function = 'if(t<4.2,t,4.2)'
+  [../]
+
+#---------------------------------------------------------------#
+#      to prevent rigid body motion                             #
+#---------------------------------------------------------------#
+
+  [dispx]
+    type = DirichletBC
+    variable = 'disp_x'
+    boundary = 'pin_center'
+    value = 0.0
+  []
+  [./disp_y_bottom]
+    type = FunctionDirichletBC
+    variable = disp_y
+    boundary = bottom
+    function = '-t' 
+    #function = 'if(t<4.2,-t,-4.2)'
+  [../]
+[]
+
+[Modules/TensorMechanics/Master]
+    [all]
+        add_variables = true
+        strain = SMALL
+        incremental = false
+        #displacements = 'disp_x disp_y' 
+        generate_output = 'strain_xx stress_xx strain_yy stress_yy'
+        material_output_order = SECOND              # for better visualization of output fields 
+        planar_formulation = PLANE_STRAIN
+        #planar_formulation = GENERALIZED_PLANE_STRAIN  # option
+    []
+[]
+
+#---------------------------------------------------------------#
+#      Allen-Cahn Equation                                      #
+#---------------------------------------------------------------#
+
+[Kernels]
+  [./AC_bulk]
+    type = AllenCahn
+    variable = 'eta'
+    f_name = F
+    mob_name = L
+  [../]
+  [./AC_int]
+    type = ACInterface
+    variable = 'eta'
+    mob_name = L
+    kappa_name = kappa_op
+  [../]
+  [./eta_dot]
+    type = TimeDerivative
+    variable = 'eta'
+  [../]
+[]
+
+[Materials]
+  [./Constants] 
+    type = GenericConstantMaterial
+    prop_names = 'kappa_op kappa_op_real L A_non B_non length_scale gamma E'
+    prop_values = '${kappa_op} ${kappa_op_real} ${L} ${A_non} ${B_non} ${length_scale} ${gamma} ${E}'
+  [../]
+
+# when A=Delta=0.5*E*applied_strain^2 "Critical strain energy"
+# the surface energy of an equilibrium surface = sqrt(B*kappa_op)/(3*sqrt(2))
+# the interface_width = 2*sqrt(2)*sqrt(kappa_op/B)
+# when Delta>A there are deviations from those equilibrium values
+# where surface energy usually increases and interface_width decreases by up to a factor of 2! (when Delta>>(A+B))
+# in that case surface energy and interface width must be computed numerically
+# However, approximately as Delta>A (and for A>B), the model reduces to the AT2 PF fracture model
+
+########## Material Properties in terms of Model Parameters #######
+
+#### When Delta~=A####
+ # gamma=sqrt(B*kappa_op)/(3*sqrt(2))
+ # l= 2*sqrt(2)*sqrt(kappa_op/B)
+
+#### When Delta>A####
+
+ # gamma=sqrt(A*kappa_op)/(sqrt(2))
+ # l~= 3*sqrt(kappa_op/(2*A))
+ # G_c=2*gamma (for ideal brittle fracture)
+ # G_c==gc_prop: Critical energy release rate
+ # gamma: Surface Energy
+ # l:interface width (and hence smallest crack tip that can be resolved/nucleated)
+
+
+  [./Cohesion_Free_Eng_Double_well_Free_Eng]
+    type = DerivativeParsedMaterial
+    coupled_variables ='eta'
+    property_name = Fc
+    material_property_names = 'A_non B_non'
+    expression = '(A_non*eta^2/(eta^2+(1.0-eta)^2))+(B_non*eta^2*(1.0-eta)^2)'
+    derivative_order = 2
+  [../]
+
+  [./solid_phase_indicator]
+    type = DerivativeParsedMaterial
+    property_name = solid_phase
+    coupled_variables = 'eta beta'
+    expression = '(1.0-eta-beta)^2/(eta^2+beta^2+(1.0-eta-beta)^2)'
+    derivative_order = 2
+  [../]
+
+  [./crack_indicator]
+    type = DerivativeParsedMaterial
+    property_name = crack
+    coupled_variables = 'eta beta'
+    expression = 'eta^2/(eta^2+beta^2+(1.0-eta-beta)^2)'
+    derivative_order = 2
+  [../]
+  [./void_indicator]
+      type = DerivativeParsedMaterial
+      property_name = void
+      coupled_variables = 'eta beta'
+      expression = 'beta^2/(eta^2+beta^2+(1.0-eta-beta)^2)'
+      derivative_order = 2
+  [../]  
+
+  [./Stiffness_solid]
+    type = ComputeElasticityTensor
+    base_name = C_solid
+    #C_ijkl = '${fparse (E_non*nu)/((1+nu)*(1-2*nu))} ${fparse E_non/(2*(1+nu))}'
+    #fill_method = symmetric_isotropic
+    C_ijkl = '${E_non} ${nu}'
+    fill_method = symmetric_isotropic_E_nu
+  [../]
+
+  [./Stiffness_crack]
+    type = ComputeElasticityTensor
+    base_name = C_crack
+    #C_ijkl = '${fparse (E_non*1e-6*nu)/((1+nu)*(1-2*nu))} ${fparse E_non*1e-6/(2*(1+nu))}'
+    #fill_method = symmetric_isotropic
+    C_ijkl = '${fparse E_non*1e-6} ${nu}'
+    fill_method = symmetric_isotropic_E_nu
+  [../]
+
+  [./Stiffness_void]
+      type = ComputeElasticityTensor
+      base_name = C_void
+      #C_ijkl = '${fparse (E_non*1e-6*nu)/((1+nu)*(1-2*nu))} ${fparse E_non*1e-6/(2*(1+nu))}'
+      #fill_method = symmetric_isotropic
+      C_ijkl = '${fparse E_non*1e-6} ${nu}'
+      fill_method = symmetric_isotropic_E_nu
+    [../]  
+ 
+  [./C]
+    type = CompositeElasticityTensor
+    coupled_variables = 'eta beta'
+    tensors = 'C_solid C_crack C_void'
+    weights = 'solid_phase crack void'
+  [../]
+
+  [./stress]
+    type = ComputeLinearElasticStress
+  [../]
+
+  [./elastic_free_energy]                       # Elastic Free Energy
+    type = ElasticEnergyMaterial
+    property_name = Fe
+    coupled_variables = 'eta beta'
+    derivative_order = 2
+  [../]
+
+  [./free_energy]                                # Total Free Energy
+    type = DerivativeSumMaterial
+    property_name = F
+    sum_materials = 'Fc Fe'
+    coupled_variables = 'eta beta'
+    derivative_order = 2
+    #output = exodus
+  [../]
+
+  [./crack_volume]                               # Returns 1 if inside the crack
+    type = ParsedMaterial
+    property_name = crack_indic
+    coupled_variables = eta
+    expression = if(eta>0.5,1.0,0)
+  [../]
+
+[]
+
+[Preconditioning]
+  [./smp]
+    type = SMP
+    full = true
+  [../]
+[]
+
+[Postprocessors]
+
+  [./total_free_energy]
+    type = ElementIntegralVariablePostprocessor
+    variable = ft
+  [../]
+  [./total_strain_energy]
+    type = ElementIntegralVariablePostprocessor
+    variable = fe
+  [../]
+  [./total_cohesion_free_energy]
+    type = ElementIntegralVariablePostprocessor
+    variable = fc
+  [../]
+  [./strainyy]
+    type = ElementAverageValue
+    variable = strain_yy
+  [../]
+  [./stressyy]
+    type = ElementAverageValue
+    variable = stress_yy
+  [../]
+  [./crack_area]
+    type = ElementIntegralMaterialProperty
+    mat_prop = crack_indic
+  [../]
+  [dt]
+    type = TimestepSize
+  [../]
+  [./void_fraction_control]
+    type = ElementAverageValue
+    variable = 'beta'
+  [../]
+  [./stressyy_MPa]                         #control purpose stress in MPa
+    type = ParsedPostprocessor
+    pp_names = 'stressyy'
+    constant_names = 'gamma length_scale'
+    constant_expressions = '${gamma} ${length_scale}'
+    function = (stressyy*(gamma/length_scale))/1e6   #unit MPa
+    outputs = 'csv'
+  [../]
+
+[]
+
+[Executioner]
+  type = Transient
+  solve_type = PJFNK
+  # petsc_options_iname = '-pc_type -pc_hypre_type'
+  # petsc_options_value = 'hypre boomeramg'
+  petsc_options_iname = '-pc_type -pc_factor_mat_solving_package'
+  petsc_options_value = 'lu superlu_dist'
+  automatic_scaling = true
+    line_search = 'none'
+    nl_max_its = 10
+    l_max_its = 20
+    l_tol = 1.0e-3
+    nl_rel_tol = 1.0e-6
+    start_time = 0.0
+    nl_abs_tol = 1e-11
+    num_steps = 10 #shorter for testing purposes
+    dt = 0.001
+    #dtmax = 1.0
+
+    # [./TimeStepper]
+    #   type = IterationAdaptiveDT
+    #   dt = 1.0
+    #   growth_factor = 1.5
+    #   cutback_factor = 0.5
+    #   optimal_iterations = 30
+    # [../]
+
+[]
+
+[Outputs]
+  exodus = true
+  csv = true
+  interval = 1
+[]
